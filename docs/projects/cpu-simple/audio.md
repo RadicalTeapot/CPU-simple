@@ -147,8 +147,19 @@ Bit `[7]` of `AUDFLT` selects the filter mode:
 
 | `AUDFLT[7]` | Mode |
 |-------------|------|
-| `0` | Fixed cutoff — the cutoff frequency opens instantly on gate-high and closes instantly on gate-low at the value written to `AUDFLT[6:0]` |
-| `1` | ASR-modulated cutoff — the cutoff ramps from 0 to the written value using the same attack/release timing as the note envelope (`AUDENV`) |
+| `0` | Fixed cutoff — the cutoff stays at the value written to `AUDFLT[6:0]`, regardless of the gate. The envelope only controls the amplitude |
+| `1` | ASR-modulated cutoff — the envelope controls both the amplitude and the cutoff, which follows the envelope level from 0 up to the written value and back |
+
+The ASR-modulated mode is modeled after a **low-pass gate**, where a single control signal drives both the amplitude and the filter cutoff: with the low-pass filter, a note gets darker as it fades out, not just quieter. This is why the note and the filter share **one envelope** instead of having separate ones.
+
+What they share is the envelope level between 0 and 1, before sustain is applied:
+
+```
+amplitude = level × sustain_level
+cutoff    = level × written cutoff (Hz)
+```
+
+The sustain level therefore has no effect on the cutoff. This departs from a real low-pass gate, where a quieter note is also darker, but it keeps volume and tone independent. To darken a quiet note, write a lower cutoff to `AUDFLT`.
 
 The cutoff frequency is expressed as a **MIDI note value** (`[6:0]`, 0–127), converted with the same formula as pitch. This keeps the filter musically in tune with the oscillator.
 
