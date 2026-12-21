@@ -4,40 +4,48 @@
     {
         public void Reset() 
         {
-            _phase = 0f;
+            _phase = 0;
+            _level = 0f;
+            _gate = false;
         }
 
         public float NextSample(float attack, float release, float min, float max, bool gate)
         {
-            var sample = GetValue(attack, release, gate);
+            var attackSamples = (uint)Math.Max(0, Math.Floor(attack * sampleRate));
+            var releaseSamples = (uint)Math.Max(0, Math.Floor(release * sampleRate));
+
+            var sample = GetValue(attackSamples, releaseSamples, gate);
             return sample * (max - min) + min; // Scale to desired range
         }
 
-        private float GetValue(float attack, float release, bool gate)
+        private float GetValue(uint attack, uint release, bool gate)
         {
+            if (gate != _gate) // Raising or falling edge
+            {
+                _phase = 0; // Reset phase
+                if (gate) _level = 0f; // Attack restarts from zero, release starts from the current level
+            }
+            _gate = gate;
+
+            // Spread the remaining distance over the remaining samples, so that a duration change
+            // mid-phase adjusts the slope without making the level jump
             if (gate)
             {
-                if (_phase >= (attack + release)) // If we're past the release phase, reset to 0 to start attack
-                {
-                    _phase = 0f;
-                }
-
-                if (_phase < attack) // Attack phase
-                {
-                    _phase += 1f / (attack * sampleRate);
-                    return MathF.Min((_phase / attack), 1f);
-                }
-                return 1f; // Sustain phase
+                _level = _phase < attack
+                    ? _level + (1f - _level) / (attack - _phase++) // Attack phase
+                    : 1f; // Sustain phase
             }
-
-            if (_phase < (attack + release)) // Release phase
+            else
             {
-                _phase += 1f / (release * sampleRate);
-                return MathF.Max(1 - (_phase - attack) / release, 0f);
+                _level = _phase < release
+                    ? _level - _level / (release - _phase++) // Release phase
+                    : 0f;
             }
-            return 0f;
+            return _level;
         }
 
-        private float _phase;
+        private uint _phase;  // Samples elapsed in the current attack or release phase
+        private float _level; // Current level of the envelope, between 0 and 1
+        private bool _gate; // Current gate state
     }
 }

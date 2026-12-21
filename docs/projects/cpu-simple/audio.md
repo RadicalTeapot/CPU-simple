@@ -19,7 +19,7 @@ All four registers are **write-only**. The APU occupies 4 MMIO slots (relative o
 | Rel offset | Name | Bits | Description |
 |------------|------|------|-------------|
 | `0x00` | `AUDNOTE` | `[7]` gate, `[6:0]` MIDI note | Gate and pitch |
-| `0x01` | `AUDENV` | `[3:0]` attack, `[7:4]` release | Envelope timing |
+| `0x01` | `AUDENV` | `[7:4]` attack, `[3:0]` release | Envelope timing |
 | `0x02` | `AUDFLT` | `[7]` filter mode, `[6:0]` cutoff (MIDI note) | Filter cutoff |
 | `0x03` | `AUDCTL` | `[7]` filter slope, `[6]` filter type, `[5:4]` pulse width, `[3:0]` gain/sustain | Oscillator and filter control |
 
@@ -51,9 +51,11 @@ MIDI note 0 maps to ~8 Hz; note 127 maps to ~12,544 Hz. Note 69 = A4 = 440 Hz. I
 Bit `[7]` of `AUDNOTE` is the **gate**.
 
 - **Gate high (1):** the envelope enters the attack phase and the oscillator runs. Writing a new note value to `AUDNOTE` while the gate is already high changes the pitch immediately without restarting the envelope — the note glides to the new pitch at the current amplitude. This enables legato and portamento effects.
-- **Gate low (0):** the envelope enters the release phase. Once release completes the oscillator output is silent. The gate must be brought high again to trigger a new note.
+- **Gate low (0):** the envelope enters the release phase, falling from its current level. Once release completes the oscillator output is silent. The gate must be brought high again to trigger a new note.
 
-To retrigger a note cleanly (restart the envelope from zero), write `AUDNOTE` with gate=0, then immediately write it again with gate=1 and the new note value.
+To retrigger a note (restart the envelope from zero), write `AUDNOTE` with gate=0, wait for the next frame, then write it again with gate=1 and the new note value.
+
+The wait is required: audio is generated in a batch at the end of each video frame (see [Emulator integration](#emulator-integration)), so the envelope only sees the register values left at the end of the frame. A gate=0 write followed by gate=1 within the same frame goes unnoticed, and the envelope carries on as if the gate had stayed high.
 
 ---
 
@@ -72,11 +74,40 @@ amplitude
     gate high                   gate low
 ```
 
-- **Attack** (`AUDENV[3:0]`, 4 bits, lower nibble): time to rise from 0 to maximum amplitude.
-- **Sustain** (`AUDCTL[3:0]`, 4 bits): amplitude level held after attack completes.
-- **Release** (`AUDENV[7:4]`, 4 bits, upper nibble): time to fall from sustain level to 0 after gate drops.
+- **Attack** (`AUDENV[7:4]`, 4 bits, upper nibble): time to rise from 0 to the sustain level after the gate goes high.
+- **Sustain** (`AUDCTL[3:0]`, 4 bits): amplitude level held after attack completes, until the gate drops.
+- **Release** (`AUDENV[3:0]`, 4 bits, lower nibble): time to fall to 0 after the gate drops.
 
-The envelope uses a **linear ramp** (not exponential). The attack ramps from 0 to 1 linearly over the attack time; release ramps from 1 to 0 linearly over the release time.
+The envelope uses **linear ramps** (not exponential). Internally it produces a level between 0 and 1, which is then multiplied by the sustain level.
+
+### Gate changes
+
+Attack and release times are counted from the last gate change.
+
+| Gate change | Behavior |
+|-------------|----------|
+| Goes high | The level restarts from 0, even if a release was still in progress. It reaches 1 after the attack time. |
+| Drops during sustain | The level falls from 1 to 0 over the release time. |
+| Drops during attack | The level falls from the value reached so far, without ever reaching 1. The fall still takes the full release time, so its slope is gentler. |
+
+Before the first gate-high, the envelope is silent.
+
+### Changing the timing mid-note
+
+`AUDENV` can be written at any time. A new duration covers the **whole phase, including the time already elapsed**: the level continues linearly from its current value, with its slope adjusted so that the phase ends when the total elapsed time equals the new duration.
+
+| Change | During attack | During sustain | During release |
+|--------|---------------|----------------|----------------|
+| Longer attack | Rises more slowly from the current level | No effect | No effect |
+| Shorter attack | Rises faster from the current level | No effect | No effect |
+| Attack no longer than the elapsed time | Jumps to 1 | No effect | No effect |
+| Longer release | No effect | No effect | Falls more slowly from the current level |
+| Shorter release | No effect | No effect | Falls faster from the current level |
+| Release no longer than the elapsed time | No effect | No effect | Jumps to 0 |
+
+"No effect" applies to the current phase only: the new value is used the next time that phase starts.
+
+For example, with a 1.0 s attack changed to 0.5 s after 0.25 s, the level is at 0.25 when the change occurs, and rises to 1 over the remaining 0.25 s.
 
 ### Attack times (seconds)
 
@@ -102,7 +133,7 @@ The 4-bit sustain nibble is converted linearly to a `[0.0, 1.0]` amplitude multi
 sustain_level = nibble / 15
 ```
 
-`0x0` = silent (0.0), `0xF` = maximum (1.0). The sustain level acts as the peak the attack ramps toward and the starting level for release.
+`0x0` = silent (0.0), `0xF` = maximum (1.0). The sustain level acts as the peak the attack ramps toward and the starting level for a release from sustain. Because it scales the whole envelope, writing a new sustain level mid-note changes the amplitude immediately, in any phase.
 
 ---
 
@@ -150,7 +181,8 @@ The filter is implemented as a Direct Form II Transposed biquad (numerically sta
 | Start a note | `AUDENV` (timing), `AUDCTL` (PW, gain, filter), `AUDFLT` (filter cutoff), then `AUDNOTE` with gate=1 |
 | Change pitch without retriggering | `AUDNOTE` with gate=1 and new note value |
 | Stop a note (enter release) | `AUDNOTE` with gate=0 (note value ignored on release) |
-| Retrigger (restart envelope) | `AUDNOTE` gate=0, then gate=1 with new note value |
+| Retrigger (restart envelope) | `AUDNOTE` with gate=0, then on the next frame gate=1 with new note value |
+| Change attack/release mid-note | `AUDENV` (see [Changing the timing mid-note](#changing-the-timing-mid-note)) |
 | Sweep filter manually | Write new value to `AUDFLT` mid-note (fixed mode only) |
 
 ---

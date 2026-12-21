@@ -47,6 +47,9 @@ namespace AudioChip.Tests
             voice.Filter = new Filter(1000, FilterType.LowPass, FilterSlope.Slope12dB, useEnvelope: true);
             var chain = new AudioChain(FilterConfig, voice);
 
+            voice.Gate = true;
+            chain.GetSample(); // Zero attack: envelopes are fully open after one sample
+            voice.Gate = false;
             var sample = chain.GetSample();
 
             Assert.That(Math.Abs(sample), Is.GreaterThan(0.01f));
