@@ -8,6 +8,9 @@
         public Filter Filter { get; set; } = filter;
         public float PulseWidth { get; set; } = pulseWidth;
 
+        /// <summary>
+        /// Default voice configuration: 440 Hz, gate off, default envelope, default filter, 50% pulse width.
+        /// </summary>
         public static Voice Default => new(440, false, Envelope.Default, Filter.Default, 0.5f);
 
         public static (int frequency, bool gate) GetNoteAndGate(byte value)
